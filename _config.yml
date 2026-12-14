@@ -1,0 +1,3 @@
+# GitHub Pages: 作業用の説明はサイトに出さない(名前が _ で始まるフォルダは初めから出ない)
+exclude:
+  - CLAUDE.md
