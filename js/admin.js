@@ -1165,17 +1165,56 @@
     return n;
   }
   function placeName(n) { n = String(n || ''); return n === 'Japan' ? '日本' : (n === '(unknown)' || !n ? 'わからない' : n); }
-  function barTable(title, rows, nameFn, note) {
+  function barTable(title, rows, nameFn, note, top) {   // top: 棒の長さの基準(省くと、いちばん多い行)
     var sec = h('section', { class: 'stat-sec' }, [h('h3', { text: title })]);
     if (note) sec.appendChild(h('p', { class: 'hint', text: note }));
     if (!rows.length) { sec.appendChild(h('p', { class: 'muted', text: 'まだ数がありません。' })); return sec; }
-    var max = Math.max.apply(null, rows.map(function (r) { return r.count; })) || 1;
+    var max = Math.max.apply(null, rows.map(function (r) { return r.count; }).concat([top || 1]));
     var ol = h('ol', { class: 'stat-bars' });
     rows.forEach(function (r) {
-      var bar = h('span', { class: 'stat-bar' }); bar.style.width = Math.max(2, Math.round(r.count / max * 100)) + '%';
+      var bar = h('span', { class: 'stat-bar' }); bar.style.width = (r.count ? Math.max(2, Math.round(r.count / max * 100)) : 0) + '%';
       ol.appendChild(h('li', {}, [h('span', { class: 'stat-name', text: nameFn(r) }), h('span', { class: 'stat-track' }, [bar]), h('span', { class: 'stat-num', text: r.count + '人' })]));
     });
     sec.appendChild(ol);
+    return sec;
+  }
+  // 期間の合計・1日の平均・今日と、日ごとのグラフ
+  function statSummary(out, total, daily, totalLabel) {
+    var avg = daily.length ? Math.round(total / daily.length * 10) / 10 : 0;
+    var today = daily.length ? daily[daily.length - 1].n : 0;
+    out.appendChild(h('div', { class: 'stat-cards' }, [[totalLabel, total], ['1日の平均', avg], ['今日', today]].map(function (c) {
+      return h('div', { class: 'stat-card' }, [h('span', { text: c[0] }), h('strong', { text: c[1] + '人' })]);
+    })));
+    var most = Math.max.apply(null, daily.map(function (d) { return d.n; }).concat([0]));
+    var chart = h('div', { class: 'stat-days', role: 'img', 'aria-label': '日ごとの人数のグラフ' });
+    daily.forEach(function (d) {
+      var col = h('span', { class: 'stat-day', title: d.day.slice(5).replace('-', '/') + ' ' + d.n + '人' });
+      col.style.height = Math.round(d.n / Math.max(1, most) * 100) + '%';
+      chart.appendChild(col);
+    });
+    out.appendChild(h('section', { class: 'stat-sec' }, [h('h3', { text: '日ごとの人数' }), chart,
+      h('p', { class: 'hint', text: (daily.length ? daily[0].day.slice(5).replace('-', '/') : '') + ' 〜 今日(いちばん多い日 ' + most + '人)' })]));
+  }
+  // 同じ集計を使う、ほかのホームページの欄。名前・アドレスはGASから届く(このファイルは誰でも読めるので書かない)
+  function otherSite(s) {
+    var sec = h('section', { id: 'stat-' + s.key }, [h('h2', { text: s.name })]);
+    statSummary(sec, s.total, s.daily, '期間の合計(ページを開いた人)');
+    sec.appendChild(barTable('うち、どこを2秒以上見たか', s.parts, function (x) { return x.name; }, 'ページの上から順です。棒の長さは、ページを開いた人の数とくらべたものです。', s.total));
+    if (s.more.length) sec.appendChild(barTable('そのほか', s.more, function (x) { return x.name; }));
+    var res = h('p', { class: 'status', role: 'status' });
+    var inp = h('input', { id: 'nocount-' + s.key, type: 'text', readonly: 'readonly', value: s.nocount });
+    var pickText = function () { inp.focus(); inp.select(); res.className = 'status'; res.textContent = '選んだ状態にしました。長押し(右クリック)でコピーしてください。'; };
+    sec.appendChild(h('section', { class: 'stat-sec' }, [
+      h('h3', { text: '自分の端末を数えない' }),
+      h('p', { class: 'hint', text: '数えたくないスマホやパソコンで、下のアドレスを1回開くと、その端末は次から数えません(端末とブラウザごとに1回ずつ)。' }),
+      field('数えないためのアドレス', inp),
+      h('div', { class: 'btn-row' }, [
+        h('a', { class: 'btn', href: s.nocount, target: '_blank', rel: 'noopener noreferrer', text: 'この端末で開く(数えなくなります)' }),
+        h('button', { class: 'btn-sub', type: 'button', text: 'アドレスをコピーする', onclick: function () {
+          if (!navigator.clipboard || !navigator.clipboard.writeText) { pickText(); return; }
+          navigator.clipboard.writeText(s.nocount).then(function () { res.className = 'status ok'; res.textContent = 'コピーしました。'; }, pickText);
+        } })
+      ]), res]));
     return sec;
   }
   function renderStats() {
@@ -1203,26 +1242,18 @@
           return;
         }
         st.textContent = '';
-        var avg = r.daily.length ? Math.round(r.total / Math.max(1, r.daily.length) * 10) / 10 : 0;
-        var today = r.daily.length ? r.daily[r.daily.length - 1].n : 0;
-        out.appendChild(h('div', { class: 'stat-cards' }, [
-          h('div', { class: 'stat-card' }, [h('span', { text: '期間の合計' }), h('strong', { text: r.total + '人' })]),
-          h('div', { class: 'stat-card' }, [h('span', { text: '1日の平均' }), h('strong', { text: avg + '人' })]),
-          h('div', { class: 'stat-card' }, [h('span', { text: '今日' }), h('strong', { text: today + '人' })])
-        ]));
-        var dmax = Math.max.apply(null, r.daily.map(function (d) { return d.n; }).concat([1]));
-        var chart = h('div', { class: 'stat-days', role: 'img', 'aria-label': '日ごとの人数のグラフ' });
-        r.daily.forEach(function (d) {
-          var col = h('span', { class: 'stat-day', title: d.day.slice(5).replace('-', '/') + ' ' + d.n + '人' });
-          col.style.height = Math.round(d.n / dmax * 100) + '%';
-          chart.appendChild(col);
-        });
-        out.appendChild(h('section', { class: 'stat-sec' }, [h('h3', { text: '日ごとの人数' }), chart,
-          h('p', { class: 'hint', text: (r.daily.length ? r.daily[0].day.slice(5).replace('-', '/') : '') + ' 〜 今日(いちばん多い日 ' + dmax + '人)' })]));
+        var sites = r.sites || [];
+        if (sites.length) out.appendChild(h('div', { class: 'btn-row' }, sites.map(function (x) {
+          return h('button', { class: 'btn-sub', type: 'button', text: '「' + x.name + '」の数へ', onclick: function () { document.getElementById('stat-' + x.key).scrollIntoView(); } });
+        })));
+        if (sites.length) out.appendChild(h('h2', { text: '発達ブースのホームページ' }));
+        statSummary(out, r.total, r.daily, '期間の合計');
+        if (r.mixed) out.appendChild(h('p', { class: 'hint', text: '下の「どこから来たか」「スマホかパソコンか」「見ている場所」には、ほかのホームページの分も入っています(分けて取れませんでした)。' }));
         out.appendChild(barTable('よく見られているページ', r.pages, pageName));
         out.appendChild(barTable('どこから来たか', r.refs, function (x) { return refName(x.name); }, 'LINEやQRコードから開いた場合は「直接」に入ることが多いです。'));
         out.appendChild(barTable('スマホかパソコンか', r.sizes, sizeName, '画面の大きさで分けています。'));
         out.appendChild(barTable('見ている場所', r.locations, function (x) { return placeName(x.name || x.id); }));
+        sites.forEach(function (x) { out.appendChild(otherSite(x)); });
         out.appendChild(h('p', { class: 'small', text: '数えた時刻: ' + String(r.at || '').replace('T', ' ').slice(0, 16) + '。くわしい画面(英語)は https://kochi-hattatsu.goatcounter.com/ です。' }));
       }).catch(function () { st.className = 'status ng'; st.textContent = ERR.failed; });
     }
