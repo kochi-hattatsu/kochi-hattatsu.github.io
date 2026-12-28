@@ -768,6 +768,93 @@
     }).catch(function () { say(ERR.failed); });
   }
 
+  // ---- カルテ(相手ごとのメールのやり取り)。コピーして、そのまま貼れる形にする
+  function copyText(text, res) {
+    function manual() {
+      var ta = h('textarea', { rows: '8', readonly: 'readonly', 'aria-label': 'コピーする文' });
+      ta.value = text; res.textContent = '下の枠を長押し(右クリック)してコピーしてください。'; res.className = 'status'; res.appendChild(ta); ta.select();
+    }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { manual(); return; }
+    navigator.clipboard.writeText(text).then(function () { res.className = 'status ok'; res.textContent = 'コピーしました。'; }, manual);
+  }
+  function karteText(x) {
+    return [String(x.at).replace('T', ' ').slice(0, 16) + ' ' + (x.dir === 'out' ? '【こちらから送信】' : '【受信】') + ' ' + x.subject,
+      x.from ? '差出人: ' + x.from : '', x.to ? '宛先: ' + x.to : '', x.cc ? 'CC: ' + x.cc : '', x.files ? '添付: ' + x.files : '', '', x.body]
+      .filter(function (l, i) { return i === 5 || l !== ''; }).join('\n');
+  }
+  function renderKarte() {
+    view.textContent = '';
+    view.appendChild(h('h2', { text: 'カルテ(メールのやり取り)' }));
+    view.appendChild(h('p', { class: 'hint', text: '専用Gmailの受信・送信と、ホームページのお問い合わせを、相手ごとに残しています(30分ごと)。個人のGmailから送った返事は入りません。' }));
+    var st = h('p', { class: 'status', role: 'status' });
+    var search = h('input', { type: 'search', placeholder: '名前・アドレス・件名で探す', 'aria-label': 'カルテを探す' });
+    search.style.cssText = 'width:100%;box-sizing:border-box;font-size:16px;padding:10px;margin:8px 0';
+    var list = h('div', { class: 'list' });
+    view.appendChild(h('div', { class: 'btn-row' }, [h('button', { class: 'btn-sub', type: 'button', text: '今すぐ取り込む', onclick: function (ev) {
+      var b = ev.target; b.disabled = true; st.className = 'status'; st.textContent = '取り込んでいます…(1〜2分かかることがあります)';
+      api('admin.karte.sync').then(function (r) {
+        b.disabled = false;
+        if (!r || !r.ok) { st.className = 'status ng'; st.textContent = errText(r); return; }
+        st.className = 'status ok'; st.textContent = r.added + '通を足しました。' + (r.more ? '続きがあります(自動でも続けます)。' : '');
+        load();
+      }).catch(function () { b.disabled = false; st.className = 'status ng'; st.textContent = ERR.failed; });
+    } })]));
+    view.appendChild(st); view.appendChild(search); view.appendChild(list);
+    var people = [];
+    function draw() {
+      list.textContent = '';
+      var q = search.value.trim().toLowerCase();
+      var shown = people.filter(function (p) { return !q || (p.name + ' ' + p.who + ' ' + p.subject).toLowerCase().indexOf(q) >= 0; });
+      if (!shown.length) { list.appendChild(h('p', { class: 'muted', text: 'まだありません。' })); return; }
+      shown.forEach(function (p) {
+        var address = p.who.indexOf('form:') === 0 ? '(メールなし)' : p.who;
+        list.appendChild(h('section', { class: 'item' }, [
+          h('p', { text: (p.name || address) + ' / ' + p.count + '通' }),
+          h('p', { class: 'muted', text: (p.name ? address + ' ・ ' : '') + '最後: ' + p.last.slice(0, 10) + ' ' + p.subject }),
+          h('button', { class: 'btn-sub', type: 'button', text: 'やり取りを見る', onclick: function () { open(p, address); } })
+        ]));
+      });
+    }
+    function open(p, address) {
+      list.textContent = '読み込んでいます…';
+      api('admin.karte.get', { who: p.who }).then(function (r) {
+        if (!r || !r.ok) { list.textContent = errText(r); return; }
+        list.textContent = '';
+        var title = (p.name || '') + ' <' + address + '>';
+        var res = h('p', { class: 'status', role: 'status' });
+        list.appendChild(h('div', { class: 'btn-row' }, [
+          h('button', { class: 'btn-sub', type: 'button', text: '一覧へ戻る', onclick: draw }),
+          h('button', { class: 'btn', type: 'button', text: '全部コピー', onclick: function () {
+            copyText('相手: ' + title + '\n\n' + r.items.map(karteText).join('\n\n----------\n\n'), res);
+          } })
+        ]));
+        list.appendChild(res);
+        list.appendChild(h('h3', { text: title }));
+        r.items.slice().reverse().forEach(function (x) {
+          var one = h('p', { class: 'status', role: 'status' });
+          var body = h('p', { text: x.body }); body.style.whiteSpace = 'pre-wrap';
+          list.appendChild(h('section', { class: 'item' }, [
+            h('time', { text: String(x.at).replace('T', ' ').slice(0, 16) + '  ' + (x.dir === 'out' ? 'こちらから送信' : '受信') }),
+            h('p', { text: x.subject }),
+            x.cc ? h('p', { class: 'muted', text: 'CC: ' + x.cc }) : null,
+            x.files ? h('p', { class: 'muted', text: '添付: ' + x.files }) : null,
+            body,
+            h('button', { class: 'btn-sub', type: 'button', text: 'この1通をコピー', onclick: function () { copyText(karteText(x), one); } }),
+            one
+          ]));
+        });
+      }).catch(function () { list.textContent = ERR.failed; });
+    }
+    function load() {
+      api('admin.karte.list').then(function (r) {
+        if (!r || !r.ok) { st.className = 'status ng'; st.textContent = errText(r); return; }
+        people = r.items; draw();
+      }).catch(function () { st.className = 'status ng'; st.textContent = ERR.failed; });
+    }
+    search.addEventListener('input', draw);
+    load();
+  }
+
   // ---- コメント(アプリづくりノート)。確認待ちを「載せる/載せない」、返信を書く。載せないは本文が消えるので2回押し
   function renderComments() {
     view.textContent = '';
@@ -1363,7 +1450,7 @@
     view.appendChild(res3);
   }
 
-  var TABS = [['承認待ち', renderPending], ['取り込み', renderIngest], ['ページで直す', renderLive], ['公開中', renderPublished], ['アーカイブ', renderArchive], ['お問い合わせ', renderContacts], ['コメント', renderComments], ['名簿', renderRoster], ['アクセス数', renderStats], ['設定', renderSettings]];
+  var TABS = [['承認待ち', renderPending], ['取り込み', renderIngest], ['ページで直す', renderLive], ['公開中', renderPublished], ['アーカイブ', renderArchive], ['お問い合わせ', renderContacts], ['カルテ', renderKarte], ['コメント', renderComments], ['名簿', renderRoster], ['アクセス数', renderStats], ['設定', renderSettings]];
   document.addEventListener('member-ready', function () {
     if (!app) return;
     if (window.APP.role !== 'admin') { app.textContent = ''; return; }
